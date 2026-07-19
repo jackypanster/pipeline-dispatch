@@ -5,15 +5,58 @@ The third member of the trio:
 | repo | role |
 |---|---|
 | [`pipeline`](https://github.com/jackypanster/pipeline) | defines the contract: 5-stage state machine + handoff format + git/md state bus + anti-cheat. |
-| **`pipeline-dispatch`** (this) | automates the **one** stage worth automating — `impl` — and pings Telegram. |
+| **`pipeline-dispatch`** (this) | the **human⇄pipeline Telegram bridge**: `notify.sh` forwards [`pipeline-driver`](https://github.com/jackypanster/pipeline-driver) events to Telegram via the local Hermes, so the operator can walk away and is called back only when a halt needs them. (Also hosts the legacy headless-Hermes impl executor — §Legacy.) |
 | [`pipeline-dashboard`](https://github.com/jackypanster/pipeline-dashboard) | read-only `board.html` renderer over any `.pipeline/` checkout. |
 
-Zero coupling: this repo does not import or modify `pipeline`. It is just an external
-executor that runs one stage "by the contract", which the contract explicitly allows
-(`roles.yaml` names the skill; any runtime may run it). The pipeline's "no scheduler"
-purity is preserved — nothing here is a scheduler.
+Zero coupling, as always: nothing here imports or modifies `pipeline` or the driver.
+`notify.sh` is a pure consumer of the driver's `NOTIFY_EXEC` hook; the pipeline's
+"no scheduler" purity is preserved — nothing here schedules, decides, or merges.
 
-## The convention
+## notify.sh — the walk-away bridge (driver → Telegram)
+
+`pipeline-driver` runs the impl multi-card loop and halts at every contract gate.
+While it runs, the operator's terminal shows everything — but the operator has left.
+`notify.sh` closes that gap: the driver invokes it (best-effort) after GATE 1, after
+every advanced card, and on every halt, and it forwards the event to Telegram through
+the local Hermes — the exact send channel `dispatch.sh` has always used.
+
+```bash
+# one-time, driver side (~/.config/pipeline-driver/drive.defaults):
+NOTIFY_EXEC=$HOME/workspace/pipeline-dispatch/notify.sh
+```
+
+| event | ping | meaning |
+|---|---|---|
+| `gate1` | 🟢 drive start | GATE 1 passed, loop running — walk away |
+| `card`  | ▶️ card advanced | one card landed (seq/status/next) — loop continues |
+| `halt`  | 🛑 driver HALT | reason + `NEXT (human):` step — come back (or relay from the phone) |
+
+Env: `DISPATCH_TG` (default `telegram` = the configured bot's home channel / your DM;
+override with `telegram:<name>` or `telegram:<chat_id>`), `HERMES` (default `hermes`).
+Contract with the driver, mirrored from its README §Board & review relay:
+
+- **One-way by design.** driver → human only. Nothing flows from here back into the
+  driver; no gate moves; GATE 1/2 semantics are byte-identical with the bridge on or
+  off. A human→driver remote-command lane (resume from the phone) is a future,
+  separately-designed thing — deliberately NOT this script.
+- **Best-effort, fail-open on send.** A failed send makes the driver warn once and
+  keep looping (the exit code propagates from `hermes`); a broken `NOTIFY_EXEC`
+  *config* is the driver's preflight problem and halts BEFORE GATE 1.
+- **The ping is a copy for your eyes.** Authoritative state is git — the journal
+  tail, never this message. Verify there before acting (same iron rule as
+  `dispatch.sh` always had).
+
+Test: `bash test/notify.sh` (hermetic; a stub `hermes` captures the argv).
+
+Portable across **macOS and Ubuntu**: `#!/usr/bin/env bash`, bash 3.2+, no GNU-only
+flags.
+
+## Legacy: dispatch.sh — headless Hermes impl executor (superseded)
+
+> **Superseded by [`pipeline-driver`](https://github.com/jackypanster/pipeline-driver)**
+> (multi-transport impl loop, GATE 1 spec-rev binding, merge speed-bumps, test
+> harness). Kept working for the Hermes-runtime path; no new capabilities land here.
+> The sections below are the original contract, unchanged.
 
 The pipeline runs **human-relayed, as designed**. A human copies each
 `>>> NEXT … <<< END` handoff to the next executor.
@@ -22,15 +65,11 @@ The pipeline runs **human-relayed, as designed**. A human copies each
   where the human is *and* where the interview/decision skills live
   (`grill-with-docs`, `grilling`, `domain-modeling`, `think`, `check`). The local Hermes
   does **not** have these — do not try to relay these stages to it.
-- **impl** → the long, autonomous `think→code→check→commit` loop. This is the only stage
-  that is (a) self-contained enough to run headless and (b) installed on the local Hermes
-  (`goal-driven-implementation`). `dispatch.sh` fires it headless and pings you on
+- **impl** → the long, autonomous `think→code→check→commit` loop. `dispatch.sh` fires
+  the Hermes-installed `goal-driven-implementation` headless and pings you on
   done / blocked, so you can **walk away**.
 
-CC therefore is not an orchestration loop — it is your interactive console for the four
-human-side stages plus the button that launches `dispatch.sh`.
-
-## Usage
+### Usage
 
 ```bash
 # after `task` has frozen at least one todo card and pushed:
@@ -46,11 +85,7 @@ Env overrides:
 | `DISPATCH_TIMEOUT` | `1800` | wall-clock seconds before the impl run is killed |
 | `HERMES` | `hermes` | hermes binary |
 
-Portable across **macOS and Ubuntu**: `#!/usr/bin/env bash`, bash 3.2+ (no bashisms
-beyond it), no GNU-only flags, no `timeout(1)` (macOS lacks it — a watchdog is used),
-and an `mktemp` template form both BSD and GNU accept.
-
-## What the script guarantees (and what it deliberately does not)
+### What the script guarantees (and what it deliberately does not)
 
 Hardenings, each tracing to a real failure mode:
 
@@ -82,7 +117,7 @@ What it does **not** do, on purpose:
   is a copy for your eyes.
 - It does **not** merge. Merge is a hard human-confirmed gate owned by `pipeline-review`.
 
-## The one discipline: serial single-writer
+### The one discipline: serial single-writer
 
 CC writes the prd/arch/task/review metadata; the dispatched Hermes writes the impl code
 and its journal entry — **two writers, never concurrent**. Keep it strictly serial:
