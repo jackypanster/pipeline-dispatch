@@ -23,6 +23,14 @@ the local Hermes — the exact send channel `dispatch.sh` has always used.
 ```bash
 # one-time, driver side (~/.config/pipeline-driver/drive.defaults):
 NOTIFY_EXEC=$HOME/workspace/pipeline-dispatch/notify.sh
+# The driver runs NOTIFY_EXEC under `env -i`, forwarding only PATH, HOME, the
+# DRIVE_* context, and names listed in NOTIFY_ENV_ALLOW. Both knobs below are
+# therefore DROPPED unless allow-listed here — notify.sh then falls back to the
+# telegram / hermes defaults instead of honoring the override.
+NOTIFY_ENV_ALLOW="DISPATCH_TG HERMES"
+# optional overrides (honored only because they are allow-listed above):
+#   DISPATCH_TG=telegram:ops        # default: telegram = bot home channel / your DM
+#   HERMES=$HOME/.local/bin/hermes  # default: hermes (must resolve on the forwarded PATH)
 ```
 
 | event | ping | meaning |
@@ -33,6 +41,12 @@ NOTIFY_EXEC=$HOME/workspace/pipeline-dispatch/notify.sh
 
 Env: `DISPATCH_TG` (default `telegram` = the configured bot's home channel / your DM;
 override with `telegram:<name>` or `telegram:<chat_id>`), `HERMES` (default `hermes`).
+Both are **dropped by the driver's `env -i` hook launch** unless `drive.defaults`
+also sets `NOTIFY_ENV_ALLOW="DISPATCH_TG HERMES"` (see the setup block above) — an
+operator who sets `DISPATCH_TG=telegram:ops` without allow-listing it silently gets
+the default channel, and an out-of-`PATH` `HERMES` exits 127. Because `PATH` is
+forwarded, an allow-listed `HERMES` must be a bare name on that `PATH` or an absolute
+path. `test/notify.sh` locks this producer contract (cases 8–9 run under `env -i`).
 Contract with the driver, mirrored from its README §Board & review relay:
 
 - **One-way by design.** driver → human only. Nothing flows from here back into the

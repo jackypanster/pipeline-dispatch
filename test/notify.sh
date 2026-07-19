@@ -71,6 +71,33 @@ if [ "$rc" -ne 0 ] && grep -q 'usage: notify.sh' <<<"$out" && [ ! -s "$T/hermes.
   ok "missing event: usage error, nothing sent"
 else bad "missing event (rc=$rc)" "$out"; fi
 
+# Producer contract: pipeline-driver invokes NOTIFY_EXEC under `env -i`, forwarding
+# only PATH, HOME, the DRIVE_* context, and names allow-listed via NOTIFY_ENV_ALLOW.
+# Cases 1–7 inherit the ambient env; 8–9 do not — they reproduce the driver's scrub
+# and prove the DISPATCH_TG / HERMES knobs compose with the documented wiring.
+
+# --- 8. producer env -i: an allow-listed DISPATCH_TG survives the scrub → --to ---
+out=$(env -i PATH="$T/bin:$PATH" HOME="$HOME" \
+  DRIVE_FEATURE=f DRIVE_BRANCH=main DRIVE_TRANSPORT=herdr DRIVE_WORKDIR=/w \
+  DRIVE_SEQ=7 DRIVE_STATUS=completed DRIVE_NEXT=review \
+  DISPATCH_TG=telegram:ops bash "$NOTIFY" gate1 2>&1); rc=$?
+s=$(last_send)
+if [ "$rc" -eq 0 ] && grep -q -- 'send --to telegram:ops -s' <<<"$s"; then
+  ok "producer env -i: allow-listed DISPATCH_TG reaches --to"
+else bad "producer env -i allow-list (rc=$rc)" "$s$out"; fi
+
+# --- 9. producer env -i, the failure mode the review flagged: the same invocation
+#     WITHOUT the allow-listed DISPATCH_TG falls back to the default target
+#     (telegram), never silently inherits a stray ambient value nor 127s on HERMES. ---
+out=$(env -i PATH="$T/bin:$PATH" HOME="$HOME" \
+  DRIVE_FEATURE=f DRIVE_BRANCH=main DRIVE_TRANSPORT=herdr DRIVE_WORKDIR=/w \
+  DRIVE_SEQ=7 DRIVE_STATUS=completed DRIVE_NEXT=review \
+  bash "$NOTIFY" gate1 2>&1); rc=$?
+s=$(last_send)
+if [ "$rc" -eq 0 ] && grep -q -- 'send --to telegram -s 🟢 drive start: f' <<<"$s"; then
+  ok "producer env -i: un-allow-listed DISPATCH_TG falls back to default target"
+else bad "producer env -i fallback (rc=$rc)" "$s$out"; fi
+
 echo "----"
 echo "passed=$pass failed=$fail"
 [ "$fail" -eq 0 ]
